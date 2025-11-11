@@ -1,0 +1,152 @@
+name: Cypress Tests
+
+on: push
+
+env:
+  MAX_CONTAINERS: 10
+  GROUPS_JSON: >-
+    [
+      {"path":"cypress/e2e/2-advanced-examples/subset1/","machines":3},
+      {"path":"cypress/e2e/2-advanced-examples/subset2/","machines":2},
+      {"path":"cypress/e2e/2-advanced-examples/subset3/","machines":4}
+    ]
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.build.outputs.matrix }}
+      count: ${{ steps.build.outputs.count }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Ensure jq is installed
+        run: sudo apt-get update && sudo apt-get install -y jq
+
+      - name: Build matrix from GROUPS_JSON (find-based, robust)
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          JSON="${GROUPS_JSON}"
+          MAX="${MAX_CONTAINERS:-999}"
+
+          echo "Configured groups (raw):"
+          printf '%s\n' "$JSON" | jq -r '.[] | "- \(.path) x \(.machines) machine(s)"'
+
+          INCLUDE='[]'
+          TOTAL_ITEMS=0
+
+          # Iterate groups without a subshell so INCLUDE persists
+          while read -r row; do
+            PATH_DIR=$(jq -r '.path' <<<"$row")
+            MACHINES=$(jq -r '.machines' <<<"$row")
+
+            BASE="${PATH_DIR%/}"
+            GROUP_NAME=$(basename "$BASE")
+
+            echo
+            echo "=== Group: ${GROUP_NAME} ==="
+            echo "Base path: ${BASE}"
+            echo "Machines requested: ${MACHINES}"
+
+            # Collect matching files with find (robust, handles spaces)
+            mapfile -d '' FILES < <(find "$BASE" -type f \( \
+                -name "*.cy.js"  -o -name "*.cy.jsx" -o \
+                -name "*.cy.ts"  -o -name "*.cy.tsx" \
+              \) -print0 | sort -z)
+
+            FILE_COUNT=${#FILES[@]}
+            echo "Matched spec files: ${FILE_COUNT}"
+            if [ "$FILE_COUNT" -gt 0 ]; then
+              printf 'Files:\n'; for f in "${FILES[@]}"; do printf '  %s\n' "$f"; done
+            fi
+
+            # Bound containers per group
+            CONTAINERS=$FILE_COUNT
+            if [ "$MACHINES" -lt "$CONTAINERS" ]; then CONTAINERS="$MACHINES"; fi
+            if [ "$MAX" -lt "$CONTAINERS" ]; then CONTAINERS="$MAX"; fi
+            echo "Containers bounded to: ${CONTAINERS}"
+
+            # Skip if no files/containers
+            if [ "$CONTAINERS" -le 0 ]; then
+              echo "No runnable specs for ${GROUP_NAME}; skipping group."
+              continue
+            fi
+
+            # Build comma-separated list for Cypress --spec
+            SPEC_LIST=""
+            for f in "${FILES[@]}"; do
+              if [ -z "$SPEC_LIST" ]; then SPEC_LIST="$f"; else SPEC_LIST="$SPEC_LIST,$f"; fi
+            done
+
+            # Add one include item per container
+            for i in $(seq 0 $((CONTAINERS-1))); do
+              ITEM=$(jq -cn \
+                --arg group "$GROUP_NAME" \
+                --arg path "$BASE" \
+                --arg spec_list "$SPEC_LIST" \
+                --argjson container_index "$i" \
+                '{group:$group, path:$path, spec_list:$spec_list, container_index:$container_index}')
+              INCLUDE=$(jq -c --argjson item "$ITEM" '. + [$item]' <<<"$INCLUDE")
+              TOTAL_ITEMS=$((TOTAL_ITEMS+1))
+            done
+          done < <(jq -rc '.[]' <<<"$JSON")
+
+          echo
+          echo "INCLUDE JSON (debug):"
+          printf '%s\n' "$INCLUDE" | jq .
+
+          # Wrap the INCLUDE array into { "include": [...] } and count items
+          MATRIX=$(jq -c '{include: .}' <<<"$INCLUDE")
+          COUNT=$(jq -r 'length' <<<"$INCLUDE")
+
+          echo
+          echo "Final matrix (compact one line):"
+          printf '%s\n' "$MATRIX"
+
+          # Always write outputs
+          printf 'matrix=%s\n' "$MATRIX" >> "$GITHUB_OUTPUT"
+          printf 'count=%s\n' "$COUNT"   >> "$GITHUB_OUTPUT"
+
+  cypress-run:
+    if: ${{ needs.plan.outputs.count != '0' }}
+    needs: plan
+    permissions: write-all
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Start application
+        run: npm start &
+        env:
+          CI: true
+
+      - name: Cypress run (group=${{ matrix.group }} container=${{ matrix.container_index }})
+        uses: cypress-io/github-action@v6
+        with:
+          record: true
+          parallel: true
+          browser: chrome
+          group: ${{ matrix.group }} # Cloud group label
+          spec: ${{ matrix.spec_list }} # explicit comma-separated list
+        env:
+          CYPRESS_RECORD_KEY: ${{ secrets.CYPRESS_RECORD_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CYPRESS_PROJECT_ID: ${{ secrets.PROJECT_ID }}

@@ -1,0 +1,22 @@
+{
+  "name": "intact-financial-poc-110525",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jbeck-007/intact-financial-poc-110525.git"
+  },
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/jbeck-007/intact-financial-poc-110525/issues"
+  },
+  "homepage": "https://github.com/jbeck-007/intact-financial-poc-110525#readme",
+  "devDependencies": {
+    "cypress": "^15.5.0"
+  }
+}

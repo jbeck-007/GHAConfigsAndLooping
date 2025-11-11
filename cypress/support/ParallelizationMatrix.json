@@ -1,0 +1,14 @@
+[
+  {
+    "path": "cypress/e2e/2-advanced-examples/subset1/",
+    "machines": 3
+  },
+  {
+    "path": "cypress/e2e/2-advanced-examples/subset2/",
+    "machines": 2
+  },
+  {
+    "path": "cypress/e2e/2-advanced-examples/subset3/",
+    "machines": 4
+  }
+]

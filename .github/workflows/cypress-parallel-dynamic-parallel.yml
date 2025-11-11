@@ -1,0 +1,89 @@
+name: Cypress Tests
+
+on: push
+
+env:
+  SPEC_GLOB: "cypress/e2e/2-advanced-examples/subset1/**/*.cy.{js,jsx,ts,tsx}"
+  MAX_CONTAINERS: 10
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+      containers: ${{ steps.set.outputs.containers }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: List matched files (sanity check)
+        shell: bash
+        run: |
+          echo "Looking for spec files matching pattern: $SPEC_GLOB"
+          shopt -s globstar nullglob
+          eval echo "$SPEC_GLOB" | tr ' ' '\n' || true
+
+      - name: Count specs in SPEC_GLOB and compute matrix
+        id: set
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s globstar nullglob
+
+          # Expand braces in SPEC_GLOB, split into one path per line, load into array
+          mapfile -t FILES < <(eval echo "$SPEC_GLOB" | tr ' ' '\n')
+          COUNT=${#FILES[@]}
+          echo "Found $COUNT spec file(s)."
+
+          # Bound containers between 1 and MAX_CONTAINERS, but never exceed file count
+          MAX=${MAX_CONTAINERS:-10}
+          if [ "$COUNT" -lt 1 ]; then CONTAINERS=1
+          elif [ "$COUNT" -gt "$MAX" ]; then CONTAINERS="$MAX"
+          else CONTAINERS="$COUNT"
+          fi
+
+          # Build compact JSON: {"containers":[0,1,...]}
+          SEQ=$(seq 0 $((CONTAINERS-1)) 2>/dev/null || echo 0)
+          MATRIX=$(printf '%s\n' $SEQ | jq -R . | jq -cs '{containers: map(tonumber)}')
+
+          echo "Using $CONTAINERS container(s)."
+          echo "containers=$CONTAINERS" >> "$GITHUB_OUTPUT"
+          echo "matrix=${MATRIX}" >> "$GITHUB_OUTPUT"
+
+  cypress-run:
+    needs: plan
+    permissions: write-all
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Start application
+        run: npm start &
+        env:
+          CI: true
+
+      - name: Cypress run (container ${{ matrix.containers }})
+        uses: cypress-io/github-action@v6
+        with:
+          record: true
+          parallel: true
+          browser: chrome
+          spec: ${{ env.SPEC_GLOB }} # run only this subset
+        env:
+          CYPRESS_RECORD_KEY: ${{ secrets.CYPRESS_RECORD_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CYPRESS_PROJECT_ID: ${{ secrets.PROJECT_ID }}
